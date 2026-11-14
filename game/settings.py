@@ -31,6 +31,26 @@ def configure_viewport(aspect_ratio: float) -> None:
     INTERNAL_W = WINDOW_W
     INTERNAL_H = WINDOW_H
 
+
+def configure_fixed_window(width: int, height: int) -> None:
+    """Pin the window to an exact pixel size for recording.
+
+    Cells stay square at ``CELL_PX``. The logical view is however many full
+    cells fit, and any leftover pixels simply show a sliver more of the world.
+    """
+    global VIEW_W, VIEW_H, WINDOW_W, WINDOW_H, INTERNAL_W, INTERNAL_H
+
+    min_cells = CAMERA_BUFFER * 2 + 2
+    width = max(min_cells * CELL_PX, int(width))
+    height = max(min_cells * CELL_PX, int(height))
+    VIEW_W = max(min_cells, width // CELL_PX)
+    VIEW_H = max(min_cells, height // CELL_PX)
+    WINDOW_W = width
+    WINDOW_H = height
+    INTERNAL_W = width
+    INTERNAL_H = height
+
+
 FPS = 60
 # Cells moved per second; independent of FPS so speed feels consistent.
 # Each collected orb raises the pace slightly, with a cap for playability.

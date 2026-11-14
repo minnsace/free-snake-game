@@ -45,6 +45,16 @@ class Snake:
         self._direction_queue.append(new_dir)
         return True
 
+    def command_direction(self, new_dir: tuple[int, int]) -> None:
+        """Replace the turn buffer with one direction.
+
+        The demo autopilot calls this once per grid step so keypresses and
+        earlier suggestions cannot pile up between moves. Normal input never
+        calls it.
+        """
+        self._direction_queue.clear()
+        self.set_direction(new_dir)
+
     def grow(self, amount: int = 1) -> None:
         self.growth_pending += amount
 

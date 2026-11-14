@@ -6,6 +6,8 @@ import random
 import pygame
 
 from game import settings, renderer
+from game.autopilot import Autopilot
+from game.demo import RESTART_DELAY, bench_seconds, demo_enabled_at_launch, recording_window_size
 from game.snake import Snake
 from game import obstacles as obstacles_mod
 from game import orb as orb_mod
@@ -22,9 +24,15 @@ from game.input import (
 class Game:
     def __init__(self):
         pygame.init()
+        self.demo = demo_enabled_at_launch()
         self.touch_controls = is_mobile_browser()
         browser_aspect = web_viewport_aspect_ratio()
-        if browser_aspect:
+        # Window size is a recording option. Leave the default viewport alone
+        # unless demo mode is actually on.
+        recording_size = recording_window_size() if self.demo else None
+        if recording_size:
+            settings.configure_fixed_window(*recording_size)
+        elif browser_aspect:
             settings.configure_viewport(browser_aspect)
         pygame.display.set_caption("Free Snake Game")
         self.window = pygame.display.set_mode((settings.WINDOW_W, settings.WINDOW_H))
@@ -38,7 +46,12 @@ class Game:
         self.title_font = pygame.font.Font(None, 54)
         self.card_font = pygame.font.Font(None, 28)
         self.splash_hidden = False
-        self.reset()
+        self.autopilot = Autopilot() if self.demo else None
+        self.demo_lives: list[tuple[float, int, str]] = []
+        self.demo_total_time = 0.0
+        self.demo_run_time = 0.0
+        self.demo_restart_in = 0.0
+        self.reset(start_immediately=self.demo)
 
     def reset(self, start_immediately: bool = False):
         start = (0, 0)
@@ -69,9 +82,17 @@ class Game:
         self.joystick_center = None
         self.joystick_position = None
         self.joystick_direction = None
+        self.demo_run_time = 0.0
+        self.demo_restart_in = 0.0
+        if self.autopilot is not None:
+            self.autopilot.reset(self.world_seed)
 
     def _generate_visible_chunks(self) -> None:
-        for cx, cy in obstacles_mod.chunks_in_view(self.camera_col, self.camera_row):
+        # Demo looks a few extra chunks ahead so a block cannot appear under
+        # a move the autopilot already committed to. The default margin is
+        # what a normal game generates.
+        margin = 3 if self.demo else settings.CHUNK_GEN_MARGIN
+        for cx, cy in obstacles_mod.chunks_in_view(self.camera_col, self.camera_row, margin):
             if (cx, cy) in self.generated_chunks:
                 continue
             self.generated_chunks.add((cx, cy))
@@ -103,6 +124,9 @@ class Game:
         if event.type == pygame.QUIT:
             return False
         if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_F8:
+                self._toggle_demo()
+                return True
             if not self.started:
                 if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                     self.started = True
@@ -184,10 +208,43 @@ class Game:
             self.joystick_position = None
             self.joystick_direction = None
 
+    def _toggle_demo(self) -> None:
+        self.demo = not self.demo
+        if not self.demo:
+            return
+        if self.autopilot is None:
+            self.autopilot = Autopilot()
+        if self.game_over or not self.started:
+            self.reset(start_immediately=True)
+            return
+        self.autopilot.reset(self.world_seed)
+        # Drop any turns the player queued so the autopilot owns the next step.
+        self.snake.command_direction(self.snake.direction)
+
+    def _command_autopilot(self) -> None:
+        if self.autopilot is None:
+            self.autopilot = Autopilot()
+            self.autopilot.reset(self.world_seed)
+        direction = self.autopilot.choose(
+            self.snake,
+            self.obstacles,
+            self.orb,
+            self.generated_chunks,
+        )
+        self.snake.command_direction(direction)
+
     def update(self, dt: float) -> None:
+        if self.demo and self.game_over:
+            self.demo_restart_in -= dt
+            if self.demo_restart_in <= 0:
+                self.reset(start_immediately=True)
+            return
         if not self.started or self.game_over:
             return
         self.t += dt
+        if self.demo:
+            self.demo_run_time += dt
+            self.demo_total_time += dt
         self._update_camera(dt)
         self._generate_visible_chunks()
 
@@ -197,10 +254,17 @@ class Game:
             return
         self.time_since_move -= step_interval
 
+        if self.demo:
+            self._command_autopilot()
+
         new_head = self.snake.step()
 
         if self.snake.hits_self() or new_head in self.obstacles:
             self.game_over = True
+            if self.demo:
+                cause = "self" if self.snake.hits_self() else "block"
+                self.demo_lives.append((self.demo_run_time, self.score, cause))
+                self.demo_restart_in = RESTART_DELAY
             return
 
         if new_head == self.orb:
@@ -237,7 +301,7 @@ class Game:
                     self.joystick_position,
                 )
         renderer.draw_text_centered(self.internal, self.font, f"SCORE: {self.score}", 16)
-        if self.game_over:
+        if self.game_over and not self.demo:
             renderer.draw_game_over_screen(
                 self.internal,
                 self.title_font,
@@ -245,7 +309,7 @@ class Game:
                 self.score,
                 self.touch_controls,
             )
-        elif not self.started:
+        elif not self.started and not self.demo:
             renderer.draw_start_screen(
                 self.internal,
                 self.title_font,
@@ -258,16 +322,73 @@ class Game:
             hide_web_splash()
             self.splash_hidden = True
 
+    def demo_report(self) -> str:
+        completed = list(self.demo_lives)
+        current = (self.demo_run_time, self.score, "playing")
+        # A life that just ended is already in ``completed``; don't count it twice.
+        samples = completed + ([] if self.game_over and completed else [current])
+
+        def _avg(pairs, index: int) -> float:
+            return sum(pair[index] for pair in pairs) / len(pairs)
+
+        lines = [
+            "DEMO_REPORT",
+            f"simulated_play={self.demo_total_time:.2f}",
+            f"deaths={len(completed)}",
+            f"avg_survival={_avg(samples, 0):.2f}",
+            f"avg_score={_avg(samples, 1):.2f}",
+            f"best_score={max(pair[1] for pair in samples)}",
+            f"current_survival={current[0]:.2f}",
+            f"current_score={current[1]}",
+            f"current_length={len(self.snake.body)}",
+        ]
+        if completed:
+            lines.append(f"avg_completed_survival={_avg(completed, 0):.2f}")
+            lines.append(f"avg_completed_score={_avg(completed, 1):.2f}")
+            lines.append(
+                "completed="
+                + ",".join(f"{survived:.1f}s/{score}/{cause}" for survived, score, cause in completed)
+            )
+        return "\n".join(lines)
+
 
 async def main():
+    limit = bench_seconds()
     game = Game()
     running = True
+    benchmarking = limit is not None and game.demo
+    bench_frames = 0
+    frame_limit = int(limit * settings.FPS) if benchmarking and limit is not None else 0
+    next_report = 15.0
+    deaths_printed = 0
     while running:
-        dt = game.clock.tick(settings.FPS) / 1000.0
+        if benchmarking:
+            dt = 1.0 / settings.FPS
+            bench_frames += 1
+        else:
+            dt = game.clock.tick(settings.FPS) / 1000.0
         for event in pygame.event.get():
             running = game.handle_event(event)
         game.update(dt)
         game.draw()
+        if benchmarking:
+            while deaths_printed < len(game.demo_lives):
+                survived, score, cause = game.demo_lives[deaths_printed]
+                print(
+                    f"demo death: survival={survived:.1f}s score={score} cause={cause}",
+                    flush=True,
+                )
+                deaths_printed += 1
+            if game.demo_total_time >= next_report:
+                print(
+                    f"demo t={game.demo_total_time:.0f}s score={game.score} "
+                    f"length={len(game.snake.body)} deaths={deaths_printed}",
+                    flush=True,
+                )
+                next_report += 15.0
+            if bench_frames >= frame_limit:
+                print(game.demo_report(), flush=True)
+                break
         await asyncio.sleep(0)  # yield to browser event loop under pygbag
 
     pygame.quit()

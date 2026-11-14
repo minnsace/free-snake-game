@@ -59,6 +59,8 @@ game/
   orb.py              # food spawn logic (within current camera viewport)
   renderer.py         # all drawing: circles, glow, rounded rects, HUD text
   input.py             # keyboard -> direction mapping
+  demo.py              # hidden demo-mode switches (env, flag, URL)
+  autopilot.py         # demo pathfinding (not used in normal play)
 ```
 
 ## Run locally
@@ -75,6 +77,40 @@ Enter/Space to restart after game over.
 
 Mobile controls: tap to start, then touch anywhere to place and drag the
 joystick. Release to hide it; tap to restart after game over.
+
+## Demo / recording mode
+
+Normal play is unchanged unless this is turned on. The autopilot follows the
+snake's own tongue / scent hint toward orbs, pathfinds around blocks and its
+tail, and leaves itself an exit so it can keep going. It skips the menus,
+restarts a moment after a crash, and does not draw a debug overlay. Press
+**F8** to toggle it while the game is open.
+
+Native:
+
+```bash
+SNAKE_DEMO=1 python main.py
+python main.py --demo
+```
+
+```powershell
+$env:SNAKE_DEMO = "1"
+python main.py
+python main.py --demo
+```
+
+Optional window size for a capture (cells stay the same size; the window is
+the requested pixels):
+
+```bash
+SNAKE_DEMO=1 SNAKE_SIZE=1280x720 python main.py
+```
+
+On the web build, open the page with `?demo=1`.
+
+`SNAKE_DEMO_SECONDS` (for example `SNAKE_DEMO_SECONDS=180`) plays that many
+simulated seconds and then exits. Useful for a headless check; omit it when
+recording.
 
 ## Notes
 
